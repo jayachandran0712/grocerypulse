@@ -193,14 +193,14 @@ body{
 <section id="products" class="hidden"><div class="heading"><div><h2>Products</h2><div class="small">Purchase cost, selling price, stock and margin</div></div><button class="btn primary" id="addProduct">＋ Add</button></div><input class="field" id="search" placeholder="Search product or category"><div class="toolbar"><select class="field" id="cat"><option value="">All categories</option></select><select class="field" id="sort"><option value="name">Name A–Z</option><option value="cost">Highest cost</option><option value="margin">Highest margin</option></select></div><div class="card" id="productList"></div></section>
 <section id="history" class="hidden"><div class="heading"><div><h2>Price history</h2><div class="small">Track every supplier purchase update</div></div></div><div class="card"><label class="label">Select product</label><select class="field" id="histSelect"></select><div class="cards section"><div><div class="label">Current purchase price</div><div class="metric" id="histCost">₹0</div></div><div><div class="label">Change vs previous</div><div class="metric" id="histChange">—</div></div></div><div id="productChart"></div><div class="small">Historical prices are stored as entered, per product unit.</div></div><div class="card section"><b>Purchase records</b><div id="historyRows"></div></div></section>
 <section id="suppliers" class="hidden"><div class="heading"><div><h2>Suppliers</h2><div class="small">Vendor contact and linked products</div></div><button class="btn primary" id="addSupplier">＋ Add</button></div><div class="card" id="supplierList"></div></section>
-<section id="data" class="hidden"><div class="heading"><div><h2>Data & backup</h2><div class="small">Your records stay on this device</div></div></div><div class="card"><b>Backup and restore</b><p class="small">Export a complete JSON backup regularly. Importing a backup replaces current data.</p><div class="toolbar"><button class="btn primary" id="backup">↓ Export backup</button><button class="btn" id="restore">↑ Import backup</button><input type="file" id="file" accept=".json,application/json" class="hidden"></div><div class="small" id="counts"></div></div><div class="card section"><b>CSV reports</b><p class="small">Open in Excel or Google Sheets.</p><div class="toolbar"><button class="btn" id="csvProducts">Products CSV</button><button class="btn" id="csvHistory">Price history CSV</button></div></div><div class="card section"><b>Demo data</b><p class="small">Sample products are examples. Replace them with your real store information.</p><button class="btn" id="reset">Restore sample data</button></div><div class="note">For multi-device access and shared staff accounts, a cloud database and authentication need to be configured separately. This version works offline after its first load.</div></section>
+<section id="data" class="hidden"><div class="heading"><div><h2>Data & backup</h2><div class="small">Shared cloud records with local backup</div></div></div><div class="card"><b>Backup and restore</b><p class="small">Export a complete JSON backup regularly. Importing a backup replaces current data.</p><div class="toolbar"><button class="btn primary" id="backup">↓ Export backup</button><button class="btn" id="restore">↑ Import backup</button><input type="file" id="file" accept=".json,application/json" class="hidden"></div><div class="small" id="counts"></div></div><div class="card section"><b>CSV reports</b><p class="small">Open in Excel or Google Sheets.</p><div class="toolbar"><button class="btn" id="csvProducts">Products CSV</button><button class="btn" id="csvHistory">Price history CSV</button></div></div><div class="card section"><b>Demo data</b><p class="small">Sample products are examples. Replace them with your real store information.</p><button class="btn" id="reset">Restore sample data</button></div><div class="note">Your signed-in store data is shared through Supabase. Keep regular JSON backups. Offline changes are not queued for later cloud sync, so reconnect before making important updates.</div></section>
 </main>
 <div class="modal hidden" id="modal"><div class="dialog"><div class="heading"><h3 id="modalTitle">Add product</h3><button class="btn" id="close">✕</button></div><form id="form"></form><div class="dialogfoot"><button class="btn" id="cancel">Cancel</button><button class="btn primary" id="save">Save</button></div></div></div><div id="toast" class="toast hidden"></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 const GP_URL='https://wvfvzldrilinymaskkbg.supabase.co';
 const GP_KEY='sb_publishable_zGyS8MNDWuXIOTgBh-TlRg_T2AmrEZZ';
-let gpClient=null,gpReady=false,gpTimer=null,gpApplying=false,gpChannel=null;
+let gpClient=null,gpReady=false,gpTimer=null,gpApplying=false,gpChannel=null,gpSaveQueue=Promise.resolve();
 function gpMessage(s){const e=document.getElementById('loginMessage');if(e)e.textContent=s;}
 async function gpLoadStore(){
  gpMessage('Loading shared store…');
@@ -209,13 +209,13 @@ async function gpLoadStore(){
  if(error){gpMessage('Database error: '+error.message);return false;}
  const remote=data?.store_data||{products:[],suppliers:[],history:[]};
  const remoteHas=!!(remote.products?.length||remote.suppliers?.length||remote.history?.length);
- const localHas=!!(db.products?.length||db.suppliers?.length||db.history?.length);
- if(remoteHas){db=remote;localStorage.setItem('grocerypulse-v1',JSON.stringify(db));}
+ const localHas=gpHasLocalData&&!!(db.products?.length||db.suppliers?.length||db.history?.length);
+ if(remoteHas){db=remote;localStorage.setItem('grocerypulse-v1',JSON.stringify(db));gpHasLocalData=true;}
  else if(localHas&&confirm('Cloud store is empty or not initialized. Upload data currently on THIS device? Cancel starts with an empty cloud store.')){
   const {error:e}=await gpClient.from('grocerypulse_store').upsert({id:true,store_data:db,updated_at:new Date().toISOString()},{onConflict:'id'});
   if(e){gpMessage('Initial upload failed: '+e.message);return false;}
  }else{
-  db=remote;localStorage.setItem('grocerypulse-v1',JSON.stringify(db));
+  db=remote;localStorage.setItem('grocerypulse-v1',JSON.stringify(db));gpHasLocalData=true;
   if(!data){
    const {error:e}=await gpClient.from('grocerypulse_store').upsert({id:true,store_data:db,updated_at:new Date().toISOString()},{onConflict:'id'});
    if(e){gpMessage('Could not initialize cloud store: '+e.message);return false;}
@@ -232,7 +232,13 @@ async function gpLoadStore(){
 async function gpSave(){
  if(!gpReady||gpApplying)return;
  clearTimeout(gpTimer);
- gpTimer=setTimeout(async()=>{const {error}=await gpClient.from('grocerypulse_store').upsert({id:true,store_data:db,updated_at:new Date().toISOString()},{onConflict:'id'});if(error)toast('Cloud save failed: '+error.message);},700);
+ gpTimer=setTimeout(()=>{
+  const snapshot=JSON.parse(JSON.stringify(db));
+  gpSaveQueue=gpSaveQueue.then(async()=>{
+   const {error}=await gpClient.from('grocerypulse_store').upsert({id:true,store_data:snapshot,updated_at:new Date().toISOString()},{onConflict:'id'});
+   if(error)throw error;
+  }).catch(error=>{toast('Cloud save failed: '+(error?.message||'Please check your connection and retry.'));});
+ },700);
 }
 function gpInit(){
  const form=document.getElementById('loginForm'),button=document.getElementById('loginButton');
@@ -251,10 +257,10 @@ function gpInit(){
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',gpInit,{once:true});else gpInit();
 </script>
 <script>
-const $=id=>document.getElementById(id),fmt=n=>'₹'+Number(n||0).toLocaleString('en-IN',{maximumFractionDigits:2}),uid=()=>Math.random().toString(36).slice(2,10),today=()=>new Date().toISOString().slice(0,10),ago=n=>{let d=new Date();d.setDate(d.getDate()-n);return d.toISOString().slice(0,10)},esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=id=>document.getElementById(id),fmt=n=>'₹'+Number(n||0).toLocaleString('en-IN',{maximumFractionDigits:2}),uid=()=>Math.random().toString(36).slice(2,10),localDate=d=>{const y=d.getFullYear(),m=String(d.getMonth()+1).padStart(2,'0'),day=String(d.getDate()).padStart(2,'0');return y+'-'+m+'-'+day},today=()=>localDate(new Date()),ago=n=>{let d=new Date();d.setDate(d.getDate()-n);return localDate(d)},esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function sample(){let raw=[['Ponni Rice','Rice','kg',58,68,120,60,'Sri Murugan Stores'],['Toor Dal','Pulses','kg',132,155,40,65,'Mahalakshmi Traders'],['Sugar','Essentials','kg',42,48,70,45,'Sri Murugan Stores'],['Sunflower Oil','Oil','litre',148,172,35,50,'Annapoorna Distributors'],['Wheat Flour','Flour','kg',39,48,50,45,'Mahalakshmi Traders'],['Salt','Essentials','kg',17,22,100,30,'Sri Murugan Stores'],['Chana Dal','Pulses','kg',78,95,30,40,'Annapoorna Distributors'],['Tea Powder','Beverages','kg',245,290,12,35,'Mahalakshmi Traders']];let products=raw.map((x,i)=>({id:'p'+i,name:x[0],category:x[1],unit:x[2],cost:x[3],selling:x[4],stock:x[5],reorder:x[6],supplier:x[7],active:true}));let suppliers=[...new Set(raw.map(x=>x[7]))].map((name,i)=>({id:'s'+i,name,phone:'',notes:''}));let history=products.flatMap((p)=>[14,10,6,3,0].map((days,j)=>({id:uid(),productId:p.id,date:ago(days),cost:+(p.cost*(.92+j*.02)).toFixed(2),quantity:10,unit:p.unit,supplier:p.supplier})));return{products,suppliers,history}}
-let db;try{db=JSON.parse(localStorage.getItem('grocerypulse-v1'))||sample()}catch{db=sample()}
-function persist(){localStorage.setItem('grocerypulse-v1',JSON.stringify(db));render();gpSave()}
+let db,gpHasLocalData=false;try{const saved=localStorage.getItem('grocerypulse-v1');if(saved){db=JSON.parse(saved);gpHasLocalData=!!(db&&Array.isArray(db.products)&&Array.isArray(db.history)&&Array.isArray(db.suppliers));}if(!gpHasLocalData)db=sample()}catch{db=sample();gpHasLocalData=false}
+function persist(){localStorage.setItem('grocerypulse-v1',JSON.stringify(db));gpHasLocalData=true;render();gpSave()}
 function toast(s){$('toast').textContent=s;$('toast').classList.remove('hidden');setTimeout(()=>$('toast').classList.add('hidden'),2200)}
 function margin(p){return p.selling>0?(p.selling-p.cost)/p.selling*100:0}
 function hist(id){return db.history.filter(x=>x.productId===id).sort((a,b)=>a.date.localeCompare(b.date))}
