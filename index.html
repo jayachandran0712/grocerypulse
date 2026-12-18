@@ -204,16 +204,23 @@ let gpClient=null,gpReady=false,gpTimer=null,gpApplying=false,gpChannel=null;
 function gpMessage(s){const e=document.getElementById('loginMessage');if(e)e.textContent=s;}
 async function gpLoadStore(){
  gpMessage('Loading shared store…');
- const {data,error}=await gpClient.from('grocerypulse_store').select('store_data').eq('id',true).single();
+ // maybeSingle() treats a brand-new, empty cloud table as a normal first-run state.
+ const {data,error}=await gpClient.from('grocerypulse_store').select('store_data').eq('id',true).maybeSingle();
  if(error){gpMessage('Database error: '+error.message);return false;}
- const remote=data.store_data||{products:[],suppliers:[],history:[]};
+ const remote=data?.store_data||{products:[],suppliers:[],history:[]};
  const remoteHas=!!(remote.products?.length||remote.suppliers?.length||remote.history?.length);
  const localHas=!!(db.products?.length||db.suppliers?.length||db.history?.length);
  if(remoteHas){db=remote;localStorage.setItem('grocerypulse-v1',JSON.stringify(db));}
- else if(localHas&&confirm('Cloud store is empty. Upload data currently on THIS device? Cancel starts with an empty cloud store.')){
+ else if(localHas&&confirm('Cloud store is empty or not initialized. Upload data currently on THIS device? Cancel starts with an empty cloud store.')){
   const {error:e}=await gpClient.from('grocerypulse_store').upsert({id:true,store_data:db,updated_at:new Date().toISOString()},{onConflict:'id'});
   if(e){gpMessage('Initial upload failed: '+e.message);return false;}
- }else{db=remote;localStorage.setItem('grocerypulse-v1',JSON.stringify(db));}
+ }else{
+  db=remote;localStorage.setItem('grocerypulse-v1',JSON.stringify(db));
+  if(!data){
+   const {error:e}=await gpClient.from('grocerypulse_store').upsert({id:true,store_data:db,updated_at:new Date().toISOString()},{onConflict:'id'});
+   if(e){gpMessage('Could not initialize cloud store: '+e.message);return false;}
+  }
+ }
  gpReady=true;document.getElementById('authGate').style.display='none';render();
  const status=document.getElementById('gpStatus');if(status)status.textContent='☁ Shared cloud';
  if(gpChannel)gpClient.removeChannel(gpChannel);
